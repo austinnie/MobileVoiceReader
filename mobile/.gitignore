@@ -1,0 +1,19 @@
+# 训练产物 / 数据集 zip / checkpoint（不提交）
+work/
+*.ckpt
+*.zip
+
+# Sherpa AAR 与模型（不提交）
+*.aar
+*.onnx
+android/app/src/main/assets/model/female/*
+!android/app/src/main/assets/model/female/README.md
+android/app/src/main/assets/model/male/*
+!android/app/src/main/assets/model/male/README.md
+
+# 构建产物 / 备份
+android/app/build/
+android/.gradle/
+*.apk
+*.bak*
+__pycache__/
