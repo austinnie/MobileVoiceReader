@@ -1,0 +1,29 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.austinnie.mobilevoicereader'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.austinnie.mobilevoicereader'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // Sherpa-ONNX AAR 放 app/libs/ 后自动打包进 APK
+    packagingOptions {
+        resources { excludes += ['META-INF/DEPENDENCIES'] }
+    }
+}
+
+dependencies {
+    // 官方预编译 AAR 手动下载放入 app/libs/（见 README 模型/AAR 放置说明）
+    implementation fileTree(dir: 'libs', include: ['*.aar', '*.jar'])
+}
