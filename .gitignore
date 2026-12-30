@@ -1,19 +1,38 @@
-# Android
-.gradle/
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# PyInstaller 打包产物
 build/
-app/build/
+dist/
+*.spec
+*.exe
+
+# 运行产物
+output/
+logs/
+female_reader.log
+female_reader_settings.json
+female_reader_inbox.txt
+
+# Android 构建产物（壳 APK android/ + 离线 APK mobile/android/）
+.gradle/
 local.properties
 *.apk
 *.aab
-# 模型与克隆数据不进公开仓库
+**/build/
+
+# 手机离线模型与 AAR（不提交公开仓库）
 *.onnx
 *.aar
 *.pth
 *.ckpt
-assets/model/*
-!assets/model/README.md
-# Python
-__pycache__/
-*.pyc
-output/
-logs/
+mobile/android/app/src/main/assets/model/*
+!mobile/android/app/src/main/assets/model/README.md
+mobile/android/app/libs/*
+!mobile/android/app/libs/README.md
+
+# 备份文件
+*.bak
+*.bak_*
