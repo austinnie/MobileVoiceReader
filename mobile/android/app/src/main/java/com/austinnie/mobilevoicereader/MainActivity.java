@@ -6,30 +6,45 @@ import android.view.Gravity;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
-/** MobileVoiceReader：手机端离线朗读。克隆音色走 Sherpa-ONNX，缺模型时系统 TTS 兜底。 */
+/**
+ * MobileVoiceReader：手机端离线朗读。
+ * 女声/男声克隆音色走 Sherpa-ONNX（assets/model/female|male），
+ * 缺 AAR/模型时可切系统 TTS 兜底。
+ */
 public class MainActivity extends Activity {
     private EditText input;
     private TextView status;
+    private TextView modelInfo;
     private SeekBar speedBar;
-    private SherpaTtsEngine sherpa;
+    private SherpaTtsEngine female;
+    private SherpaTtsEngine male;
     private SystemTtsEngine system;
     private TtsEngine current;
 
     private final TtsEngine.Listener listener = new TtsEngine.Listener() {
-        @Override public void onStatus(String m) { runOnUiThread(() -> status.setText(m)); }
-        @Override public void onDone() { runOnUiThread(() -> status.setText("朗读完成")); }
-        @Override public void onError(String m) { runOnUiThread(() -> status.setText(m)); }
+        @Override public void onStatus(String m) {
+            runOnUiThread(() -> status.setText(m));
+        }
+        @Override public void onDone() {
+            runOnUiThread(() -> status.setText("朗读完成"));
+        }
+        @Override public void onError(String m) {
+            runOnUiThread(() -> status.setText(m));
+        }
     };
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        sherpa = new SherpaTtsEngine(this);
+        female = new SherpaTtsEngine(this, "female");
+        male = new SherpaTtsEngine(this, "male");
         system = new SystemTtsEngine(this, listener);
-        current = sherpa.isReady() ? sherpa : system;
+        current = female.isReady() ? female : (male.isReady() ? male : system);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -41,19 +56,38 @@ public class MainActivity extends Activity {
         title.setTextSize(20);
         root.addView(title);
 
-        TextView modelInfo = new TextView(this);
-        modelInfo.setText(ModelChecker.report(this)
-                + "\n当前引擎: " + current.name()
-                + (sherpa.isReady() ? "" : "\n" + sherpa.notReadyReason()));
+        modelInfo = new TextView(this);
         modelInfo.setPadding(0, dp(8), 0, dp(8));
         root.addView(modelInfo);
+
+        RadioGroup voices = new RadioGroup(this);
+        voices.setOrientation(LinearLayout.HORIZONTAL);
+        RadioButton rbFemale = new RadioButton(this);
+        rbFemale.setText("女声克隆");
+        RadioButton rbMale = new RadioButton(this);
+        rbMale.setText("男声克隆");
+        RadioButton rbSystem = new RadioButton(this);
+        rbSystem.setText("系统 TTS");
+        voices.addView(rbFemale);
+        voices.addView(rbMale);
+        voices.addView(rbSystem);
+        if (current == female) rbFemale.setChecked(true);
+        else if (current == male) rbMale.setChecked(true);
+        else rbSystem.setChecked(true);
+        voices.setOnCheckedChangeListener((group, checkedId) -> {
+            if (checkedId == rbFemale.getId()) select(female);
+            else if (checkedId == rbMale.getId()) select(male);
+            else select(system);
+        });
+        root.addView(voices);
 
         input = new EditText(this);
         input.setHint("输入要朗读的文字");
         input.setMinLines(6);
         input.setGravity(Gravity.TOP);
         root.addView(input, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView speedLabel = new TextView(this);
         speedLabel.setText("语速");
@@ -70,13 +104,12 @@ public class MainActivity extends Activity {
         speakBtn.setOnClickListener(v -> speak());
         Button stopBtn = new Button(this);
         stopBtn.setText("停止");
-        stopBtn.setOnClickListener(v -> { if (current != null) current.stop(); });
-        Button switchBtn = new Button(this);
-        switchBtn.setText("切换引擎");
-        switchBtn.setOnClickListener(v -> switchEngine(modelInfo));
+        stopBtn.setOnClickListener(v -> {
+            if (current != null) current.stop();
+            status.setText("已停止");
+        });
         row.addView(speakBtn);
         row.addView(stopBtn);
-        row.addView(switchBtn);
         root.addView(row);
 
         status = new TextView(this);
@@ -86,18 +119,32 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
+        refreshInfo();
     }
 
-    private void switchEngine(TextView modelInfo) {
-        current = (current == sherpa) ? system : sherpa;
+    private void select(TtsEngine engine) {
+        if (current != null && current != engine) current.stop();
+        current = engine;
+        refreshInfo();
         status.setText("当前引擎: " + current.name()
                 + (current.isReady() ? "" : "（" + current.notReadyReason() + "）"));
-        modelInfo.setText(ModelChecker.report(this) + "\n当前引擎: " + current.name());
+    }
+
+    private void refreshInfo() {
+        modelInfo.setText(ModelChecker.report(this)
+                + "\n当前引擎: " + current.name());
     }
 
     private void speak() {
         String text = input.getText().toString().trim();
-        if (text.isEmpty()) { status.setText("先输入文字"); return; }
+        if (text.isEmpty()) {
+            status.setText("先输入文字");
+            return;
+        }
+        if (!current.isReady()) {
+            status.setText(current.notReadyReason());
+            return;
+        }
         float speed = 0.5f + speedBar.getProgress() / 100.0f;
         status.setText(current.name() + " 朗读中…");
         current.speak(text, speed, listener);
@@ -108,7 +155,8 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (sherpa != null) sherpa.release();
+        if (female != null) female.release();
+        if (male != null) male.release();
         if (system != null) system.release();
         super.onDestroy();
     }
