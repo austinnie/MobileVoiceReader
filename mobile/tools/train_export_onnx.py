@@ -46,6 +46,10 @@ ASSETS_MODEL = ROOT / "android" / "app" / "src" / "main" / "assets" / "model"
 LIBS_DIR = ROOT / "android" / "app" / "libs"
 WORK = ROOT / "work"
 
+# 验证与 checkpoint 都每 100 epochs 一次。Piper 默认 last.ckpt 每 epoch
+# 重写约 800MB，免费 Colab 上写盘开销远大于纯训练（约 4 秒/epoch）。
+CHECKPOINT_EVERY_N_EPOCHS = 100
+
 # Sherpa-ONNX v2 中文 Piper 包必需文件（官方 chaowen/xiao_ya 包同构）。
 REQUIRED_MODEL_FILES = [
     "model.onnx", "tokens.txt", "lexicon.txt",
@@ -349,6 +353,52 @@ def cmd_prepare(args) -> int:
 
 # ---------------------------------------------------------------- train ----
 
+def piper_checkpoint_patch_code() -> str:
+    """克隆 piper1-gpl 后执行的幂等补丁（notebook 与 Linux shell 共用）。
+
+    Piper 在 train/__main__.py 的 trainer_defaults 里塞了三个
+    ModelCheckpoint：val_mel top-5、val_mos top-5、last.ckpt
+    （every_n_epochs=1）。LightningCLI 的 --trainer.callbacks+= 只追加
+    回调、不替换 trainer_defaults，靠命令行关不掉默认回调，故直接补丁
+    源码：三个回调全部改 every_n_epochs=100；last.ckpt 的 dirpath 改读
+    环境变量 MOBILE_VOICE_CHECKPOINT_DIR（Colab 指向 Google Drive，
+    断开后可续训；未设置时保持 Lightning 默认目录）。top-k 仍写本地，
+    避免 Drive 被十几个约 800MB 的 checkpoint 占满。
+    找不到目标时明确报错退出，绝不静默继续每 epoch 写盘。
+    """
+    return '''# MobileVoiceReader 补丁：checkpoint 每 100 epochs 保存一次（原 last.ckpt 每 epoch 写约 800MB）
+import pathlib
+_p = pathlib.Path("src/piper_tts/train/__main__.py")
+_s = _p.read_text(encoding="utf-8")
+if _s.count("every_n_epochs=100") == 3 and "MOBILE_VOICE_CHECKPOINT_DIR" in _s:
+    print("piper checkpoint patch already applied")
+else:
+    if "def _default_callbacks()" not in _s:
+        raise SystemExit("补丁失败：找不到 _default_callbacks，Piper 源码结构已变，停止训练")
+    if _s.count("save_top_k=5,") != 2:
+        raise SystemExit("补丁失败：save_top_k=5 出现次数不是 2，Piper 源码结构已变，停止训练")
+    if _s.count("every_n_epochs=1,") != 1:
+        raise SystemExit("补丁失败：every_n_epochs=1 出现次数不是 1，Piper 源码结构已变，停止训练")
+    if 'filename="last",' not in _s:
+        raise SystemExit('补丁失败：找不到 filename="last"，Piper 源码结构已变，停止训练')
+    if "import os\\n" not in _s:
+        if "import inspect\\n" not in _s:
+            raise SystemExit("补丁失败：找不到 import inspect，Piper 源码结构已变，停止训练")
+        _s = _s.replace("import inspect\\n", "import inspect\\nimport os\\n", 1)
+    _s = _s.replace("save_top_k=5,", "save_top_k=5,\\n            every_n_epochs=100,")
+    _s = _s.replace("every_n_epochs=1,", "every_n_epochs=100,")
+    _s = _s.replace(
+        '            filename="last",',
+        '            filename="last",\\n'
+        '            dirpath=os.environ.get("MOBILE_VOICE_CHECKPOINT_DIR") or None,',
+        1)
+    if _s.count("every_n_epochs=100") != 3 or "MOBILE_VOICE_CHECKPOINT_DIR" not in _s:
+        raise SystemExit("补丁失败：改后校验未通过，未写文件，停止训练")
+    _p.write_text(_s, encoding="utf-8")
+    print("piper checkpoint patch applied: every 100 epochs")
+'''
+
+
 def train_command(voice: str, epochs: int, batch_size: int,
                   resume: str | None = None) -> list[str]:
     """Linux/Colab 上的 Piper 微调命令（路径为相对 work 目录的约定）。"""
@@ -364,6 +414,7 @@ def train_command(voice: str, epochs: int, batch_size: int,
         "--data.config_path", f"work/{voice}/config.json",
         "--data.batch_size", str(batch_size),
         "--trainer.max_epochs", str(epochs),
+        "--trainer.check_val_every_n_epoch", str(CHECKPOINT_EVERY_N_EPOCHS),
         "--trainer.default_root_dir", f"work/{voice}/lightning",
         "--trainer.accelerator", "gpu",
         "--trainer.devices", "1",
@@ -387,18 +438,33 @@ def notebook_cells(voice: str, epochs: int, batch_size: int) -> list[dict]:
                       "source": s.splitlines(keepends=True)}
     return [
         md(f"# MobileVoiceReader {voice}（{v['label']}）Piper 微调\n"
-           f"base: {v['base_name']}，epochs={epochs}，batch={batch_size}。\n"
-           "先在 Colab 菜单选 GPU 运行时（T4 即可），再从上到下运行。\n"
+           f"base: {v['base_name']}，epochs={epochs}，batch={batch_size}，"
+           f"全部样本不删减。\n"
+           "先在 Colab 菜单选 GPU 运行时（T4 即可），再从上到下运行；"
+           "中途会要求授权挂载 Google Drive。\n"
            f"需要上传 PC 上 `mobile/work/{voice}/{voice}-dataset.zip`"
            "（prepare 生成）。\n"
+           f"验证与 checkpoint 每 {CHECKPOINT_EVERY_N_EPOCHS} epochs 一次，"
+           f"`last.ckpt` 写到 Drive 的 `MobileVoiceReader/{voice}/checkpoints/`；"
+           "免费 GPU 断开后，重新打开本 notebook 从上到下运行，训练格会自动"
+           "从 Drive 的 last.ckpt 续训，不用改命令。\n"
            "数据集只有十几分钟，音色接近程度不保证；训完先听样本。"),
         code("!nvidia-smi -L\nimport torch; print(torch.__version__, torch.cuda.is_available())"),
         code("!apt-get -qq install -y build-essential cmake ninja-build espeak-ng\n"
-             "!git clone --depth 1 https://github.com/OHF-voice/piper1-gpl.git\n"
+             "!test -d piper1-gpl || git clone --depth 1 https://github.com/OHF-voice/piper1-gpl.git\n"
              "%cd piper1-gpl\n"
-             "!pip install -q -e '.[train,zh]' onnx soundfile\n"
+             + piper_checkpoint_patch_code()
+             + "!pip install -q -e '.[train,zh]' onnx soundfile\n"
              "!./build_monotonic_align.sh\n"
              "!python3 setup.py build_ext --inplace"),
+        code("# 挂载 Google Drive：last.ckpt / config / base checkpoint 都放这里，断开不丢\n"
+             "from google.colab import drive\n"
+             "drive.mount('/content/drive')\n"
+             "import pathlib\n"
+             f"DRIVE_DIR = pathlib.Path('/content/drive/MyDrive/MobileVoiceReader/{voice}')\n"
+             "(DRIVE_DIR / 'checkpoints').mkdir(parents=True, exist_ok=True)\n"
+             "print('Drive dir:', DRIVE_DIR)\n"
+             "print('resume last.ckpt exists:', (DRIVE_DIR / 'checkpoints' / 'last.ckpt').exists())"),
         code("from google.colab import files\n"
              f"up = files.upload()  # 选择 {voice}-dataset.zip\n"
              "import zipfile, pathlib\n"
@@ -413,35 +479,67 @@ def notebook_cells(voice: str, epochs: int, batch_size: int) -> list[dict]:
              "    y, _ = librosa.load(p, sr=22050, mono=True)\n"
              "    sf.write(dst / p.name, y, 22050, subtype='PCM_16')\n"
              "print('resampled', len(list(dst.glob('*.wav'))))"),
-        code(f"!wget -q -O work/{voice}/{v['checkpoint_file']} '{v['checkpoint_url']}'\n"
-             f"!ls -lh work/{voice}/"),
-        code("!python3 -m piper_tts.train fit \\\n"
-             f"  --data.voice_name mobile-{voice} \\\n"
-             f"  --data.csv_path work/{voice}/metadata.csv \\\n"
-             f"  --data.audio_dir work/{voice}/wavs22050 \\\n"
-             "  --model.sample_rate 22050 \\\n"
-             "  --data.espeak_voice zh \\\n"
-             "  --data.phoneme_type pinyin \\\n"
-             f"  --data.cache_dir work/{voice}/cache \\\n"
-             f"  --data.config_path work/{voice}/config.json \\\n"
-             f"  --data.batch_size {batch_size} \\\n"
-             f"  --trainer.max_epochs {epochs} \\\n"
-             f"  --trainer.default_root_dir work/{voice}/lightning \\\n"
-             "  --trainer.accelerator gpu --trainer.devices 1 \\\n"
-             "  --trainer.precision 16-mixed \\\n"
-             f"  --model.warmstart_ckpt work/{voice}/{v['checkpoint_file']}"),
-        md("中断续训：把上一格的 `--model.warmstart_ckpt ...` 换成 "
-           f"`--ckpt_path work/{voice}/lightning/lightning_logs/version_*/checkpoints/last.ckpt`，"
-           "且 `--trainer.max_epochs` 要包含已训 epoch 数。"),
-        code("# 导出 ONNX + Sherpa 配套文件，下载回 PC 后 package\n"
-             "import glob, pathlib\n"
-             f"ckpts = sorted(glob.glob('work/{voice}/lightning/lightning_logs/version_*/checkpoints/last.ckpt'))\n"
-             "print(ckpts); assert ckpts, '没找到 last.ckpt，训练没完成'\n"
-             f"pathlib.Path('work/{voice}/export').mkdir(exist_ok=True)\n"
-             f"!python3 -m piper_tts.train.export_onnx --checkpoint {{ckpts[-1]}} "
-             f"--output-file work/{voice}/export/model.onnx\n"
-             f"!cp work/{voice}/config.json work/{voice}/export/model.onnx.json\n"
-             f"!ls -lh work/{voice}/export/"),
+        code("# base checkpoint 缓存到 Drive，下次断开重跑不用再下约 800MB\n"
+             "import pathlib, subprocess\n"
+             f"BASE_CKPT = DRIVE_DIR / '{v['checkpoint_file']}'\n"
+             "if BASE_CKPT.exists() and BASE_CKPT.stat().st_size > 100_000_000:\n"
+             "    print('base checkpoint cached in Drive:', BASE_CKPT)\n"
+             "else:\n"
+             f"    subprocess.run(['wget', '-q', '-O', str(BASE_CKPT), '{v['checkpoint_url']}'], check=True)\n"
+             "    print('base checkpoint downloaded to Drive:', BASE_CKPT)\n"
+             "!ls -lh {DRIVE_DIR}"),
+        code("# 训练：验证/checkpoint 每 100 epochs；Drive 有 last.ckpt 就自动续训\n"
+             "import os, pathlib, subprocess, sys\n"
+             "resume_ckpt = DRIVE_DIR / 'checkpoints' / 'last.ckpt'\n"
+             "cmd = [sys.executable, '-m', 'piper_tts.train', 'fit',\n"
+             f"       '--data.voice_name', 'mobile-{voice}',\n"
+             f"       '--data.csv_path', 'work/{voice}/metadata.csv',\n"
+             f"       '--data.audio_dir', 'work/{voice}/wavs22050',\n"
+             "       '--model.sample_rate', '22050',\n"
+             "       '--data.espeak_voice', 'zh',\n"
+             "       '--data.phoneme_type', 'pinyin',\n"
+             f"       '--data.cache_dir', 'work/{voice}/cache',\n"
+             "       '--data.config_path', str(DRIVE_DIR / 'config.json'),\n"
+             f"       '--data.batch_size', '{batch_size}',\n"
+             f"       '--trainer.max_epochs', '{epochs}',\n"
+             f"       '--trainer.check_val_every_n_epoch', '{CHECKPOINT_EVERY_N_EPOCHS}',\n"
+             f"       '--trainer.default_root_dir', 'work/{voice}/lightning',\n"
+             "       '--trainer.accelerator', 'gpu', '--trainer.devices', '1',\n"
+             "       '--trainer.precision', '16-mixed']\n"
+             "if resume_ckpt.exists():\n"
+             "    print('续训 Drive checkpoint:', resume_ckpt)\n"
+             "    cmd += ['--ckpt_path', str(resume_ckpt)]\n"
+             "else:\n"
+             "    print('首次训练 warmstart:', BASE_CKPT)\n"
+             "    cmd += ['--model.warmstart_ckpt', str(BASE_CKPT)]\n"
+             "env = dict(os.environ)\n"
+             "env['MOBILE_VOICE_CHECKPOINT_DIR'] = str(DRIVE_DIR / 'checkpoints')\n"
+             "subprocess.run(cmd, check=True, env=env)"),
+        md("中断续训不用改命令：重新打开 notebook、选 GPU、从上到下运行即可，"
+           "训练格发现 Drive 里有 `checkpoints/last.ckpt` 会自动 `--ckpt_path` 续训"
+           f"（max_epochs={epochs} 已包含已训 epoch）。最多丢最近 "
+           f"{CHECKPOINT_EVERY_N_EPOCHS} epochs 以内的进度。"),
+        code("# 导出 ONNX：checkpoint 从 Drive/本地取最新，导出结果也备份一份到 Drive\n"
+             "import glob, pathlib, shutil, subprocess, sys\n"
+             "candidates = [p for p in [DRIVE_DIR / 'checkpoints' / 'last.ckpt'] if p.exists()]\n"
+             f"candidates += [pathlib.Path(p) for p in glob.glob('work/{voice}/lightning/lightning_logs/version_*/checkpoints/last.ckpt')]\n"
+             "print('checkpoint candidates:', candidates)\n"
+             "assert candidates, '没找到 last.ckpt（Drive 和本地都没有），训练没完成'\n"
+             "ckpt = max(candidates, key=lambda p: p.stat().st_mtime)\n"
+             "config = DRIVE_DIR / 'config.json'\n"
+             "if not config.exists():\n"
+             f"    config = pathlib.Path('work/{voice}/config.json')\n"
+             "assert config.exists(), '没找到 config.json，先跑完训练格'\n"
+             f"export_dir = pathlib.Path('work/{voice}/export'); export_dir.mkdir(parents=True, exist_ok=True)\n"
+             "subprocess.run([sys.executable, '-m', 'piper_tts.train.export_onnx',\n"
+             "                '--checkpoint', str(ckpt),\n"
+             "                '--output-file', str(export_dir / 'model.onnx')], check=True)\n"
+             "shutil.copy(config, export_dir / 'model.onnx.json')\n"
+             "drive_export = DRIVE_DIR / 'export'; drive_export.mkdir(parents=True, exist_ok=True)\n"
+             "shutil.copy(export_dir / 'model.onnx', drive_export / 'model.onnx')\n"
+             "shutil.copy(export_dir / 'model.onnx.json', drive_export / 'model.onnx.json')\n"
+             "print('exported from', ckpt)\n"
+             "!ls -lh {export_dir}"),
         code("# 下载 export 目录回 PC（model.onnx + model.onnx.json）\n"
              "import shutil\n"
              f"shutil.make_archive('{voice}-export', 'zip', 'work/{voice}/export')\n"
@@ -469,6 +567,8 @@ set -euo pipefail
 apt-get update && apt-get install -y build-essential cmake ninja-build espeak-ng
 [ -d piper1-gpl ] || git clone --depth 1 https://github.com/OHF-voice/piper1-gpl.git
 cd piper1-gpl
+python3 - <<'PY'
+{piper_checkpoint_patch_code()}PY
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[train,zh]' onnx soundfile
 ./build_monotonic_align.sh
@@ -482,7 +582,16 @@ for p in sorted(src.glob("*.wav")):
     sf.write(dst / p.name, y, 22050, subtype="PCM_16")
 print("resampled", len(list(dst.glob("*.wav"))))
 PY
-wget -O work/{voice}/{v['checkpoint_file']} '{v['checkpoint_url']}'
+[ -f work/{voice}/{v['checkpoint_file']} ] || wget -O work/{voice}/{v['checkpoint_file']} '{v['checkpoint_url']}'
+# last.ckpt 单独落 work/{voice}/checkpoints（每 {CHECKPOINT_EVERY_N_EPOCHS} epochs 写一次）；
+# 已有 last.ckpt 就自动续训，max_epochs 包含已训 epoch。
+export MOBILE_VOICE_CHECKPOINT_DIR="$PWD/work/{voice}/checkpoints"
+mkdir -p "$MOBILE_VOICE_CHECKPOINT_DIR"
+if [ -f "$MOBILE_VOICE_CHECKPOINT_DIR/last.ckpt" ]; then
+  START_ARGS=(--ckpt_path "$MOBILE_VOICE_CHECKPOINT_DIR/last.ckpt")
+else
+  START_ARGS=(--model.warmstart_ckpt work/{voice}/{v['checkpoint_file']})
+fi
 python3 -m piper_tts.train fit \\
   --data.voice_name mobile-{voice} \\
   --data.csv_path work/{voice}/metadata.csv \\
@@ -494,14 +603,21 @@ python3 -m piper_tts.train fit \\
   --data.config_path work/{voice}/config.json \\
   --data.batch_size {batch_size} \\
   --trainer.max_epochs {epochs} \\
+  --trainer.check_val_every_n_epoch {CHECKPOINT_EVERY_N_EPOCHS} \\
   --trainer.default_root_dir work/{voice}/lightning \\
   --trainer.accelerator gpu --trainer.devices 1 \\
   --trainer.precision 16-mixed \\
-  --model.warmstart_ckpt work/{voice}/{v['checkpoint_file']}
-# 续训：--model.warmstart_ckpt 换 --ckpt_path work/{voice}/lightning/lightning_logs/version_*/checkpoints/last.ckpt
-#       且 --trainer.max_epochs 包含已训 epoch。
+  "${{START_ARGS[@]}}"
 mkdir -p work/{voice}/export
-CKPT=$(ls work/{voice}/lightning/lightning_logs/version_*/checkpoints/last.ckpt | tail -1)
+CKPT=$(python3 - <<'PY'
+import glob, pathlib
+c = [pathlib.Path(p) for p in
+     glob.glob("work/{voice}/checkpoints/last.ckpt")
+     + glob.glob("work/{voice}/lightning/lightning_logs/version_*/checkpoints/last.ckpt")]
+assert c, "没找到 last.ckpt，训练没完成"
+print(max(c, key=lambda p: p.stat().st_mtime))
+PY
+)
 python3 -m piper_tts.train.export_onnx --checkpoint "$CKPT" \\
   --output-file work/{voice}/export/model.onnx
 cp work/{voice}/config.json work/{voice}/export/model.onnx.json
@@ -545,7 +661,12 @@ def cmd_train(args) -> int:
             continue
         cmd = train_command(voice, args.epochs, args.batch_size, args.resume)
         print("RUN:", " ".join(cmd))
-        rc = subprocess.call(cmd, cwd=ROOT) or rc
+        print("注意：本地直跑前须先对 piper1-gpl 源码跑 checkpoint 补丁"
+              "（notebook/shell 已内置），否则 last.ckpt 仍每 epoch 写盘")
+        env = dict(os.environ)
+        env.setdefault("MOBILE_VOICE_CHECKPOINT_DIR",
+                       str(WORK / voice / "checkpoints"))
+        rc = subprocess.call(cmd, cwd=ROOT, env=env) or rc
     return rc
 
 
