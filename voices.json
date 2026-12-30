@@ -1,0 +1,19 @@
+{
+  "voices": [
+    {
+      "name": "默认女声",
+      "ref_audio": "E:\\SD_OpenVINO\\GPT-SoVITS\\female-voice-dataset\\wavs\\f_0063.wav",
+      "ref_text": "是好像都用谷歌的,只有第五那种好像是自己去定制的",
+      "ref_lang": "zh"
+    },
+    {
+      "name": "male",
+      "ref_audio": "E:\\SD_OpenVINO\\GPT-SoVITS\\male-voice-dataset\\wavs\\m_0017.wav",
+      "ref_text": "感覺是兩個條件兩個條件都要測試的感覺",
+      "ref_lang": "zh",
+      "gpt_weights": "E:\\SD_OpenVINO\\GPT-SoVITS\\GPT-SoVITS-v2pro-20250604\\GPT_weights_v2Pro\\male-e12.ckpt",
+      "sovits_weights": "E:\\SD_OpenVINO\\GPT-SoVITS\\GPT-SoVITS-v2pro-20250604\\SoVITS_weights_v2Pro\\male_e8_s984.pth",
+      "enabled": true
+    }
+  ]
+}

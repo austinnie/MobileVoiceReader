@@ -1,0 +1,13 @@
+# FemaleReader 依赖说明
+#
+# female_reader.py 只用 Python 标准库（tkinter / winsound / ctypes / urllib 等），
+# 运行时不需要 pip install 任何包。本文件保留是为了让依赖一目了然。
+#
+# 运行环境（非 pip 依赖）：
+#   - Windows 10 / 11
+#   - Python 3.10+（作者环境 3.14；用打包好的 exe 则不需要 Python）
+#   - 本地 GPT-SoVITS（CPUFast）api_v2，监听 127.0.0.1:9881，含自备的语音模型权重与参考音频
+#   - ffmpeg（推荐，加入 PATH；用于语气变调与合并转 mp3，没有则合并保存 wav）
+#
+# 仅打包 exe 时需要（build_exe.py 会自动安装）：
+# pyinstaller
