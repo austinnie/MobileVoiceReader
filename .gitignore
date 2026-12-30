@@ -1,0 +1,19 @@
+# Android
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+# 模型与克隆数据不进公开仓库
+*.onnx
+*.aar
+*.pth
+*.ckpt
+assets/model/*
+!assets/model/README.md
+# Python
+__pycache__/
+*.pyc
+output/
+logs/
